@@ -24,6 +24,7 @@ public final class ControlsDocJvmTest {
         d.look.opacity = 0.7f;
         List<ControlsDoc.Control> cs = Defaults.controls(true);
         cs.get(0).size = 2.5f; cs.get(1).shown = false; cs.get(9).presses = List.of("a", "b");
+        cs.get(9).hold = true; cs.get(9).combo = "b"; cs.get(9).tapMs = 750;
         cs.get(13).mode = "swipe";
         d.screens.put("20x9", cs);
         d.screens.put("9x20", Defaults.controls(false));
@@ -32,6 +33,8 @@ public final class ControlsDocJvmTest {
         check(back.name.equals(d.name) && back.look.colors.equals(d.look.colors) && Math.abs(back.look.opacity - 0.7f) < 1e-6 && Float.isNaN(back.look.size), "name and look come back");
         check(back.screens.keySet().equals(d.screens.keySet()), "both screens come back");
         check(back.screens.get("20x9").equals(cs) && back.screens.get("9x20").equals(Defaults.controls(false)), "every control comes back as it was");
+        ControlsDoc.Control b9 = back.screens.get("20x9").get(9);
+        check(b9.hold && "b".equals(b9.combo) && b9.tapMs == 750 && b9.holdsAndTaps() && "b".equals(b9.heldButton()), "tap to hold and the combo come back");
         check(back.write().equals(text), "written again, the same text");
         check(text.contains("\"format\": \"peanuts-controls\"") && text.contains("\"version\": 1"), "the format is named");
         check(ControlsDoc.read(text.replace("\"name\":", "\"later\": {\"x\": [1, 2]}, \"name\":")).screens.size() == 2, "an unknown field is ignored");
@@ -56,6 +59,20 @@ public final class ControlsDocJvmTest {
         check(refused(doc("{\"id\": \"stick_l\", \"x\": 0.5, \"y\": 0.5, \"mode\": \"swipe\"}")).contains("mode"), "swipe is the right stick's only");
         check(ControlsDoc.read(doc("{\"id\": \"stick_r\", \"x\": 0.5, \"y\": 0.5, \"mode\": \"swipe\"}")).screens.get("20x9").get(0).mode.equals("swipe"), "the right stick swipes");
         check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"shown\": \"yes\"}")).contains("shown"), "shown is true or false");
+        // tap to hold and a hold + tap combo: their fields are checked, and left out when they mean nothing
+        ControlsDoc.Control plain = ControlsDoc.read(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5}")).screens.get("20x9").get(0);
+        check(!plain.hold && plain.combo == null && plain.tapMs == ControlsDoc.TAP_DEFAULT, "a button holds nothing and taps at 500 ms");
+        check(!plain.holdsAndTaps() && plain.heldButton() == null, "one button is no combo");
+        check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"hold\": \"yes\"}")).contains("hold"), "hold is true or false");
+        check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"presses\": [\"a\"], \"combo\": \"b\"}")).contains("does not press"), "a combo holds a button it presses");
+        check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"presses\": [\"a\", \"b\"], \"combo\": \"home\"}")).contains("(home)"), "a combo holds a button the host has no bit for");
+        check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"presses\": [\"a\", \"b\"], \"combo\": \"b\", \"tap_ms\": \"fast\"}")).contains("tap speed"), "the tap speed is a number");
+        check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"presses\": [\"a\", \"b\"], \"combo\": \"b\", \"tap_ms\": 100}")).contains("150 to 3000"), "a tap speed below 150 ms");
+        check(refused(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"presses\": [\"a\", \"b\"], \"combo\": \"b\", \"tap_ms\": 4000}")).contains("150 to 3000"), "a tap speed above 3000 ms");
+        ControlsDoc.Control cmb = ControlsDoc.read(doc("{\"id\": \"a\", \"x\": 0.5, \"y\": 0.5, \"presses\": [\"a\", \"b\"], \"combo\": \"b\", \"tap_ms\": 3000}")).screens.get("20x9").get(0);
+        check(cmb.holdsAndTaps() && "b".equals(cmb.heldButton()) && cmb.tapMs == 3000, "a combo at 3000 ms");
+        check(ControlsDoc.tapName(500).equals("0.5 s") && ControlsDoc.tapName(1000).equals("1 s") && ControlsDoc.tapName(1500).equals("1.5 s")
+                && ControlsDoc.tapName(300).equals("0.3 s") && ControlsDoc.tapName(750).equals("0.75 s"), "the tap speed in the player's words");
         check(refused("{\"format\": \"peanuts-controls\", \"version\": 1, \"screens\": {\"wide\": {\"controls\": []}}}").contains("no size"), "a screen key is a shape");
         check(refused("{\"format\": \"peanuts-controls\", \"version\": 1, \"look\": {\"base\": \"red\"}}").contains("colour"), "a colour is #RRGGBB");
         check(refused("{\"format\": \"peanuts-controls\", \"version\": 1, \"look\": {\"opacity\": 3}}").contains("opacity"), "the opacity's range");

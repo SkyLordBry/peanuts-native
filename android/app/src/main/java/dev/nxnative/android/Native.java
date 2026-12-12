@@ -78,6 +78,14 @@ final class Native {
      *  to the view), r (in units of the view's height). The number the host kept; -1 when this host has no such entry point (no controls are drawn). */
     static native int touchControlsSet(float[] controls);
 
+    /** The same, nine floats per control: those six, then tap to hold (0/1), the buttons a hold + tap combo keeps down, and its cycle in ms (0: no combo). The
+     *  number the host kept; -1 when this host has no such entry point: send touchControlsSet instead. */
+    static native int touchControlsSet2(float[] controls);
+
+    /** The hold + tap clock: now in ms (SystemClock.uptimeMillis), how long until the next change (0: nothing taps). Call it while a combo is held, then
+     *  again after that delay. 0 when this host has no such entry point (its combos press all at once). */
+    static native int touchTick(long nowMs);
+
     /** What each control holds now (DM_BTN_* bits) and the sticks (lx, ly, rx, ry; -1..1, y up). */
     static native void touchControlsState(long[] pressed, float[] stick);
 

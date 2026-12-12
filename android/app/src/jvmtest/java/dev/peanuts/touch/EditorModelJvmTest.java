@@ -88,6 +88,50 @@ public final class EditorModelJvmTest {
         e.reset(0, true);
         check(e.get(0).size == 1 && e.get(0).shown && e.get(0).x == 0.3f, "an added button: size 1, shown, where it is");
 
+        // ---- tap to hold, a hold + tap combo and its speed: only a button, only a button it presses, kept in the file's limits; one Undo takes the bar back
+        EditorModel hm = new EditorModel(Defaults.controls(true), false);
+        int hb = hm.index("b"), hx = hm.index("x");
+        hm.begin();
+        hm.setHold(hb, true);
+        check(hm.get(hb).hold, "B holds a tap");
+        hm.setHold(hx, true);
+        check(hm.get(hx).hold, "X holds a tap");
+        hm.setHold(hm.index("stick_l"), true);
+        check(!hm.get(hm.index("stick_l")).hold, "a stick holds no tap");
+        hm.setPresses(hb, java.util.List.of("a", "b"));
+        hm.setHeld(hb, "b");
+        check(hm.get(hb).holdsAndTaps() && "b".equals(hm.get(hb).heldButton()) && hm.get(hb).tapMs == ControlsDoc.TAP_DEFAULT, "B holds A and taps B at 500 ms");
+        hm.setTapMs(hb, 90);
+        check(hm.get(hb).tapMs == ControlsDoc.TAP_MIN, "no faster than 150 ms");
+        hm.setTapMs(hb, 5000);
+        check(hm.get(hb).tapMs == ControlsDoc.TAP_MAX, "no slower than 3000 ms");
+        hm.setTapMs(hb, 750);
+        check(hm.get(hb).tapMs == 750, "750 ms kept");
+        check(ControlsDoc.copy(java.util.List.of(hm.get(hb))).get(0).equals(hm.get(hb)), "a copy keeps them");
+        hm.setHeld(hb, "x");
+        check(hm.get(hb).combo == null, "a button it does not press is no combo");
+        hm.setHeld(hb, "a");
+        check("a".equals(hm.get(hb).combo), "the held button changes");
+        hm.setPresses(hb, java.util.List.of("b"));
+        check(hm.get(hb).combo == null, "one button left: no combo");
+        hm.setHeld(hb, "b");
+        check(hm.get(hb).combo == null, "and no combo without another button to tap");
+        hm.setPresses(hb, java.util.List.of("a", "b"));
+        hm.setHeld(hb, "b");
+        hm.setTapMs(hb, 750);
+        hm.okBar();
+        check(hm.get(hb).hold && hm.get(hb).holdsAndTaps() && hm.get(hb).tapMs == 750, "OK keeps the bar's changes");
+        check(hm.undo() && !hm.get(hb).hold && hm.get(hb).combo == null && hm.get(hb).tapMs == ControlsDoc.TAP_DEFAULT, "one Undo takes the whole bar back");
+        hm.openBar(hb);
+        hm.setHold(hb, true);
+        hm.cancelBar();
+        check(!hm.get(hb).hold, "Cancel puts the hold back");
+        // Reset: as the default has it (no hold, no combo)
+        hm.begin();
+        hm.setHold(hb, true);
+        hm.reset(hb, true);
+        check(hm.get(hb).equals(Defaults.control("b", true)) && !hm.get(hb).hold, "Reset lets the tap to hold go");
+
         // ---- which control a touch is on: within reach, the nearest for its size, a hidden one never
         float[] cx = {100, 160, 400}, cy = {100, 100, 400}, r = {50, 20, 0};
         check(EditorModel.hit(cx, cy, r, 3, 100, 100, 0) == 0, "on the first");

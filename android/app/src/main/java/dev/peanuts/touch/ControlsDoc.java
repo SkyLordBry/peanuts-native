@@ -15,8 +15,9 @@ import dev.peanuts.ctl.Json;
  * The on-screen controller's layout as one JSON document, recognised by its "format" field ("peanuts-controls", version 1): a look (the colours and, in an
  * exported file, the overall size and opacity) and one list of controls per screen shape. The shape key is TouchControls' (the view's size in steps of 40
  * units, "20x9"). Each control has its id, its kind, the Switch buttons it presses (buttons only), its centre as a fraction of the view, its size (0.5 to
- * 4.0 times its base radius), whether it is shown, and for a stick which one and its mode. Unknown fields are ignored; a newer version is refused.
- * Pure Java (no Android): checked on the JVM (ControlsDocJvmTest). Stored in the touch_controls pref "layout".
+ * 4.0 times its base radius), whether it is shown, and for a stick which one and its mode. A button may hold (tap to hold: a tap latches it) and, when it
+ * presses several buttons, keep one of them held while the others tap (combo: the held button, and tap_ms its cycle). Unknown fields are ignored; a newer
+ * version is refused. Pure Java (no Android): checked on the JVM (ControlsDocJvmTest). Stored in the touch_controls pref "layout".
  */
 public final class ControlsDoc {
     public static final String FORMAT = "peanuts-controls";
@@ -24,6 +25,9 @@ public final class ControlsDoc {
     /** The most controls one screen sends to the host (input_map.h NXT_MAX) */
     public static final int HOST_MAX = 24;
     public static final float SIZE_MIN = 0.5f, SIZE_MAX = 4f;
+    /** A hold + tap combo's cycle in ms: the choices mhrise offers, and the range a file may have */
+    public static final int[] TAP_CHOICES = {300, 500, 750, 1000, 1500, 2000};
+    public static final int TAP_MIN = 150, TAP_MAX = 3000, TAP_DEFAULT = 500;
 
     public static final String BUTTON = "button", DPAD = "dpad", STICK = "stick", HOME = "home", CAPTURE = "capture";
     public static final String[] MODES = {"fixed", "floating", "hidden", "swipe"};
@@ -39,11 +43,14 @@ public final class ControlsDoc {
         public List<String> presses;   // buttons only
         public float x, y, size = 1;
         public boolean shown = true;
+        public boolean hold;           // tap to hold: a tap latches it until the next tap
+        public String combo;           // hold + tap: the pressed button kept down while the others tap; null: all at once
+        public int tapMs = TAP_DEFAULT;   // the hold + tap cycle, ms
 
         public Control copy() {
             Control c = new Control();
             c.id = id; c.kind = kind; c.stick = stick; c.mode = mode; c.presses = presses == null ? null : new ArrayList<>(presses);
-            c.x = x; c.y = y; c.size = size; c.shown = shown;
+            c.x = x; c.y = y; c.size = size; c.shown = shown; c.hold = hold; c.combo = combo; c.tapMs = tapMs;
             return c;
         }
 
@@ -58,11 +65,20 @@ public final class ControlsDoc {
         /** Whether the host gets it (Home and Capture stay in the launcher) */
         public boolean host() { return BUTTON.equals(kind) || DPAD.equals(kind) || STICK.equals(kind); }
 
+        /** A hold + tap combo: one of its pressed buttons stays down while the others tap (needs another one to tap) */
+        public boolean holdsAndTaps() {
+            return BUTTON.equals(kind) && combo != null && presses != null && presses.contains(combo) && presses.size() > 1;
+        }
+
+        /** The button kept down (hold + tap): combo when it is a combo, otherwise null */
+        public String heldButton() { return holdsAndTaps() ? combo : null; }
+
         @Override public boolean equals(Object o) {
             if (!(o instanceof Control)) return false;
             Control c = (Control) o;
             return id.equals(c.id) && kind.equals(c.kind) && java.util.Objects.equals(stick, c.stick) && java.util.Objects.equals(mode, c.mode)
-                    && java.util.Objects.equals(presses, c.presses) && x == c.x && y == c.y && size == c.size && shown == c.shown;
+                    && java.util.Objects.equals(presses, c.presses) && x == c.x && y == c.y && size == c.size && shown == c.shown
+                    && hold == c.hold && java.util.Objects.equals(combo, c.combo) && tapMs == c.tapMs;
         }
 
         @Override public int hashCode() { return id.hashCode(); }
@@ -80,7 +96,7 @@ public final class ControlsDoc {
     /** Per screen shape, its controls; a shape that is missing takes the default for its orientation */
     public final Map<String, List<Control>> screens = new LinkedHashMap<>();
 
-    private static long bit(String press) { int i = Arrays.asList(PRESS).indexOf(press); return i < 0 ? 0 : 1L << i; }
+    public static long bit(String press) { int i = Arrays.asList(PRESS).indexOf(press); return i < 0 ? 0 : 1L << i; }
 
     /** The kind a known id has, null for an unknown id */
     public static String kindOf(String id) {
@@ -125,6 +141,14 @@ public final class ControlsDoc {
         StringBuilder b = new StringBuilder();
         if (c.presses != null) for (String p : c.presses) b.append(b.length() > 0 ? "+" : "").append(pressName(p));
         return b.toString();
+    }
+
+    /** A combo's tap speed as the player reads it: 0.5 s, 1 s, 1.5 s */
+    public static String tapName(int ms) {
+        String s = String.format(java.util.Locale.ROOT, "%.2f", ms / 1000f);
+        while (s.endsWith("0")) s = s.substring(0, s.length() - 1);
+        if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        return s + " s";
     }
 
     /** A control as it is when nothing is set: shown, size 1, a button pressing its own name, a stick fixed */
@@ -217,6 +241,23 @@ public final class ControlsDoc {
                 }
                 c.presses = p;
             } else if (BUTTON.equals(kind) && !Arrays.asList(PRESS).contains(id)) throw damaged("button " + id + " presses nothing");
+            if (BUTTON.equals(kind) && m.containsKey("hold")) {
+                if (!(m.get("hold") instanceof Boolean)) throw damaged("button " + id + " is not marked to hold or not");
+                c.hold = (Boolean) m.get("hold");
+            }
+            if (BUTTON.equals(kind) && m.containsKey("combo")) {
+                Object cb = m.get("combo");
+                if (!(cb instanceof String) || !Arrays.asList(PRESS).contains(cb) || c.presses == null || !c.presses.contains(cb))
+                    throw damaged("button " + id + " holds a button it does not press (" + cb + ")");
+                c.combo = (String) cb;
+            }
+            if (BUTTON.equals(kind) && m.containsKey("tap_ms")) {
+                Object t = m.get("tap_ms");
+                if (!(t instanceof Number)) throw damaged("button " + id + " has no tap speed");
+                int ms = Math.round(((Number) t).floatValue());
+                if (ms < TAP_MIN || ms > TAP_MAX) throw damaged("button " + id + " has a tap speed outside " + TAP_MIN + " to " + TAP_MAX + " ms");
+                c.tapMs = ms;
+            }
             if (STICK.equals(kind) && m.containsKey("mode")) {
                 Object md = m.get("mode");
                 if (!Arrays.asList(MODES).contains(md) || "swipe".equals(md) && !"stick_r".equals(id)) throw damaged("stick " + id + " has a mode it cannot have (" + md + ")");
@@ -243,6 +284,8 @@ public final class ControlsDoc {
                 o.put("id", c.id);
                 o.put("kind", c.kind);
                 if (BUTTON.equals(c.kind)) o.put("presses", c.presses == null ? List.of() : new ArrayList<>(c.presses));
+                if (BUTTON.equals(c.kind) && c.hold) o.put("hold", true);
+                if (BUTTON.equals(c.kind) && c.combo != null) { o.put("combo", c.combo); o.put("tap_ms", c.tapMs); }
                 if (STICK.equals(c.kind)) { o.put("stick", c.stick); o.put("mode", c.mode); }
                 o.put("x", num(c.x));
                 o.put("y", num(c.y));

@@ -140,6 +140,59 @@ static void t_touch(void) {
     nxin_touch_event(&t, AM_UP, 5, 0, 0);
 }
 // The launcher's own layout: its controls drive the pad, a stick click is a button, a held touch is let go when the layout changes, n <= 0 brings the default back
+// Tap to hold (a new touch flips the latch, the finger presses nothing) and hold + tap (one button held, the others tap on nxin_touch_tick)
+static uint64_t held(const nxin_touch *t);
+static void t_tap_hold(void) {
+    nxin_touch t; nxin_touch_init(&t);
+    const nxhost_touch_control c[] = {
+        {NXT_BUTTON, DM_BTN_A, 0, 0.5f, 0.5f, 0.04f, "A", 1, 0, 0},   // tap to hold
+        {NXT_BUTTON, DM_BTN_B, 0, 0.7f, 0.5f, 0.04f, "B", 1, 0, 0},   // tap to hold
+        {NXT_BUTTON, DM_BTN_MINUS, 0, 0.9f, 0.5f, 0.04f, "-", 0, 0, 0},   // plain
+        {NXT_BUTTON, DM_BTN_X | DM_BTN_Y, 0, 0.3f, 0.5f, 0.04f, "X+Y", 0, DM_BTN_X, 500},   // hold + tap
+        {NXT_BUTTON, DM_BTN_ZL | DM_BTN_ZR, 0, 0.3f, 0.7f, 0.04f, "ZL+ZR", 1, DM_BTN_ZL, 500},   // a combo ignores tap to hold
+    };
+    nxin_touch_set_layout(&t, c, 5, NULL);
+    const nxhost_touch_control *A = &t.c[0], *B = &t.c[1], *C = &t.c[2], *D = &t.c[3], *E = &t.c[4];
+    int changed = -1;
+
+    // a tap latches A; the next tap lets it go. The finger itself presses nothing while it is down.
+    nxin_touch_event(&t, AM_DOWN, 1, A->x, A->y); CHECK(held(&t) == DM_BTN_A, "tap to hold: a tap latches A");
+    nxin_touch_event(&t, AM_UP, 1, A->x, A->y); CHECK(held(&t) == DM_BTN_A, "and it stays after the finger lifts");
+    nxin_touch_event(&t, AM_DOWN, 1, A->x, A->y); CHECK(held(&t) == 0, "the next tap lets go at once");
+    nxin_touch_event(&t, AM_UP, 1, A->x, A->y); CHECK(held(&t) == 0, "and it stays off");
+    // C is a plain button: down presses it, up lets go
+    nxin_touch_event(&t, AM_DOWN, 2, C->x, C->y); CHECK(held(&t) == DM_BTN_MINUS, "a plain button presses while held");
+    // sliding off C onto B flips B's latch; C lets go, B stays after the finger lifts
+    nxin_touch_event(&t, AM_MOVE, 2, B->x, B->y); CHECK(held(&t) == DM_BTN_B, "sliding onto B latches it: %#llx", (unsigned long long)held(&t));
+    nxin_touch_event(&t, AM_UP, 2, B->x, B->y); CHECK(held(&t) == DM_BTN_B, "B stays latched");
+    nxin_touch_event(&t, AM_DOWN, 2, B->x, B->y); nxin_touch_event(&t, AM_UP, 2, B->x, B->y);
+    CHECK(held(&t) == 0, "and its next tap lets go");
+    // a cancel clears every latch
+    nxin_touch_event(&t, AM_DOWN, 1, A->x, A->y); nxin_touch_event(&t, AM_UP, 1, A->x, A->y); CHECK(held(&t) == DM_BTN_A, "A latched again");
+    nxin_touch_event(&t, AM_CANCEL, 0, 0, 0); CHECK(held(&t) == 0, "cancel clears the latches");
+
+    // hold + tap: the finger keeps X down and the tick taps Y
+    nxin_touch_event(&t, AM_DOWN, 3, D->x, D->y);
+    CHECK(held(&t) == DM_BTN_X, "hold + tap: the held button alone until the tick");
+    CHECK(nxin_touch_tick(&t, 1000, &changed) == 120 && changed == 1, "the tick starts the tap (down 120 ms of 500)");
+    CHECK(held(&t) == (DM_BTN_X | DM_BTN_Y), "the held and the tapped button: %#llx", (unsigned long long)held(&t));
+    CHECK(nxin_touch_tick(&t, 1050, &changed) == 70 && changed == 0, "before its time: no change, 70 ms left");
+    CHECK(nxin_touch_tick(&t, 1200, &changed) == 380 && changed == 1, "the tap lifts after 120 ms, 380 to the next");
+    CHECK(held(&t) == DM_BTN_X, "only the held button between taps");
+    CHECK(nxin_touch_tick(&t, 1600, &changed) == 120 && held(&t) == (DM_BTN_X | DM_BTN_Y), "and taps again");
+    nxin_touch_event(&t, AM_UP, 3, D->x, D->y);
+    CHECK(held(&t) == 0, "lifting the finger lets the whole combo go");
+    CHECK(nxin_touch_tick(&t, 5000, &changed) == 0 && changed == 0, "nothing taps with no finger on it");
+
+    // a combo's tap to hold is ignored: its held button is down only while a finger is on it, and it shows no latch
+    nxin_touch_event(&t, AM_DOWN, 4, E->x, E->y); CHECK(held(&t) == DM_BTN_ZL, "a combo holds its own button, not the latch");
+    nxin_touch_event(&t, AM_UP, 4, E->x, E->y); CHECK(held(&t) == 0, "and lets go when the finger lifts");
+    nxin_touch_tick(&t, 10000, &changed);
+
+    // the layout's own fields reset the latches and the taps
+    nxin_touch_event(&t, AM_DOWN, 1, A->x, A->y); nxin_touch_event(&t, AM_UP, 1, A->x, A->y); CHECK(held(&t) == DM_BTN_A, "A latched");
+    nxin_touch_set_layout(&t, c, 5, NULL); CHECK(held(&t) == 0, "a new layout lets every latch go");
+}
 static void t_layout(void) {
     nxin_touch t; nxin_touch_init(&t); uint64_t b; int32_t lx, ly, rx, ry; int kept = -1;
     CHECK(nxin_touch_event(&t, AM_DOWN, 1, t.c[ctl(&t, DM_BTN_A)].x, t.c[ctl(&t, DM_BTN_A)].y) == 1, "A held on the default layout");
@@ -388,7 +441,7 @@ static void t_fit(void) {
 int main(void) {
     t_map(); t_map_over(); t_fit();
     t_keys(); t_pad(); t_anti_dz(); t_sticks(); t_touch(); t_layout(); t_motion(); t_shake();   // PEANUTS(upstream-candidate)
-    t_feel(); t_chord();
+    t_feel(); t_chord(); t_tap_hold();
     if (fails) { printf("t_android_input: %d failures\n", fails); return 1; }
     printf("t_android_input: ok\n");
     return 0;

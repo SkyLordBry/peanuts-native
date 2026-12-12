@@ -49,6 +49,8 @@ void nxhost_prewarm_skip(void);
 #pragma weak nxhost_touch_layout
 #pragma weak nxhost_touch_controls_enable
 #pragma weak nxhost_touch_controls_set
+#pragma weak nxhost_touch_controls_set2
+#pragma weak nxhost_touch_tick
 #pragma weak nxhost_touch_controls_state
 #pragma weak nxhost_motion_start
 #pragma weak nxhost_motion_stop
@@ -497,6 +499,24 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_touchControlsSet(JNIEnv 
     if (n > 0) (*env)->GetFloatArrayRegion(env, a, 0, n * 6, f);
     for (int i = 0; i < n; i++) { const jfloat *o = f + 6 * i; t[i].kind = (int)o[0]; t[i].buttons = (uint64_t)o[1]; t[i].stick = (int)o[2]; t[i].x = o[3]; t[i].y = o[4]; t[i].r = o[5]; }
     return nxhost_touch_controls_set(n > 0 ? t : NULL, n);
+}
+// The launcher's layout and each button's tap to hold and hold + tap: nine floats per control, kind, buttons, stick, x, y, r, latch, held buttons, tap ms
+// (input_android.h). -1 = this host has no such entry point: the launcher then sends the six floats of touchControlsSet
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_touchControlsSet2(JNIEnv *env, jclass cls, jfloatArray a) {
+    (void)cls; if (!nxhost_touch_controls_set2 || !nxhost_touch_controls_state) return -1;
+    int n = a ? (*env)->GetArrayLength(env, a) / 9 : 0; if (n > NXT_MAX) n = NXT_MAX;
+    jfloat f[NXT_MAX * 9]; nxhost_touch_control t[NXT_MAX]; memset(t, 0, sizeof t);
+    if (n > 0) (*env)->GetFloatArrayRegion(env, a, 0, n * 9, f);
+    for (int i = 0; i < n; i++) {
+        const jfloat *o = f + 9 * i;
+        t[i].kind = (int)o[0]; t[i].buttons = (uint64_t)o[1]; t[i].stick = (int)o[2]; t[i].x = o[3]; t[i].y = o[4]; t[i].r = o[5];
+        t[i].latch = o[6] != 0; t[i].hold = (uint64_t)o[7]; t[i].tap_ms = (int)o[8];
+    }
+    return nxhost_touch_controls_set2(n > 0 ? t : NULL, n);
+}
+// The hold + tap clock: now in ms, how long until the next change (0: nothing taps). 0 when this host has no such entry point
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_touchTick(JNIEnv *env, jclass cls, jlong nowMs) {
+    (void)env; (void)cls; return nxhost_touch_tick ? nxhost_touch_tick((uint64_t)nowMs) : 0;
 }
 // What each control holds now (pressed[i]) and the sticks' deflection (lx, ly, rx, ry; -1..1, y up), for drawing and the haptic tick
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_touchControlsState(JNIEnv *env, jclass cls, jlongArray pressed, jfloatArray stick) {

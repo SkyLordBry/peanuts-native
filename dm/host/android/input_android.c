@@ -349,6 +349,14 @@ int nxhost_touch_controls(nxhost_touch_control *out, int max) {
     pthread_mutex_unlock(&g_mu);
     return all;
 }
+int nxhost_touch_controls_set2(const nxhost_touch_control *c, int n) { return nxhost_touch_controls_set(c, n); }
+int nxhost_touch_tick(uint64_t now_ms) {
+    pthread_mutex_lock(&g_mu); touch_once();
+    int changed = 0, delay = nxin_touch_tick(&g_touch, now_ms, &changed);
+    if (changed) publish_touch_pad();
+    pthread_mutex_unlock(&g_mu);
+    return delay;
+}
 void nxhost_touch_controls_state(uint64_t *pressed, int max, float stick[4]) {
     pthread_mutex_lock(&g_mu); touch_once();
     for (int i = 0; pressed && i < max && i < g_touch.n; i++) pressed[i] = g_touch.pressed[i];

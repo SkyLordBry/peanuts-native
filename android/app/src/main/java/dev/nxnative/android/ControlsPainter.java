@@ -52,8 +52,8 @@ final class ControlsPainter {
 
     private int inkFor(int rgb, boolean held) { return held || Colors.darkInk(rgb) ? argb(0.95f * clear(), DARK_INK) : argb(0.95f * clear(), 0xFFFFFF); }
 
-    /** A round button, or a shoulder's pill (2r wide, 1.24r high); rgb its fill (Colors.fill) */
-    void button(Canvas c, float x, float y, float r, String label, boolean shoulder, boolean held, int rgb) {
+    /** A round button, or a shoulder's pill (2r wide, 1.24r high); rgb its fill (Colors.fill). latched: a tap-to-hold button's diamond at the top right */
+    void button(Canvas c, float x, float y, float r, String label, boolean shoulder, boolean held, boolean latched, int rgb) {
         if (held) r *= 0.94f;   // a pressed button sinks a little
         base(rgb, held);
         float th;
@@ -75,11 +75,22 @@ final class ControlsPainter {
             bar.setStrokeWidth(Math.max(2.6f, 0.16f * r));
             c.drawLine(x - l, y, x + l, y, bar);
             if (label.equals("+")) c.drawLine(x, y - l, x, y + l, bar);
+            if (latched) mark(c, x, y, r, col);
             return;
         }
         ink.setColor(col);
         ink.setTextSize(th);
         c.drawText(label, x, y - (ink.descent() + ink.ascent()) / 2, ink);
+        if (latched) mark(c, x, y, r, col);
+    }
+
+    /** The small diamond of a tap-to-hold button, at the top right (Glyphs.custom in mhrise) */
+    private void mark(Canvas c, float x, float y, float r, int col) {
+        float mx = x + r * 0.62f, my = y - r * 0.62f, d = r * 0.16f;
+        path.reset();
+        path.moveTo(mx, my - d); path.lineTo(mx + d, my); path.lineTo(mx, my + d); path.lineTo(mx - d, my); path.close();
+        ink.setColor(col);
+        c.drawPath(path, ink);
     }
 
     /** The D-pad: a disc with four bold arrows; held: up, right, down, left as pressed now (a diagonal lights two) */
