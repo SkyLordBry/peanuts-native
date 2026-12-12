@@ -148,7 +148,9 @@ final class TouchControls extends View {
     private int toggleId = -1;
     private boolean toggleLong;
     private final Runnable longPress = () -> { toggleLong = true; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); settings(); };
-    private final Runnable tapTick = () -> { if (host) poll(null); };   // a hold + tap combo's next change, at the host's own clock
+    private final Runnable tapTick = this::pollTick;   // a hold + tap combo's next change, at the host's own clock
+
+    private void pollTick() { if (host) poll(null); }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
@@ -587,9 +589,10 @@ final class TouchControls extends View {
                 box.note("While the combo is held, this button stays down; the others keep tapping.");
 
                 int[] ms = tapChoices(ctl.tapMs);
-                int at = 0;
+                int atIdx = 0;
                 String[] names = new String[ms.length];
-                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) at = k; }
+                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) atIdx = k; }
+                final int at = atIdx;
                 dev.peanuts.ui.PUi.Setting speed = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap speed", v ->
                         new dev.peanuts.ui.Sheet(ctx).setTitle("Tap speed").setSingleChoiceItems(names, at, (d, k) -> {
                             d.dismiss(); editor.setTapMs(s, ms[k]); relayout(); saveEdits(); if (dialog[0] != null) dialog[0].dismiss(); buttonDialog(s);
@@ -876,8 +879,9 @@ final class TouchControls extends View {
                 held.value(ControlsDoc.pressName(ctl.combo)).chevron(ctx);
                 box.row(held.view);
 
-                int[] ms = tapChoices(ctl.tapMs); int at = 0; String[] names = new String[ms.length];
-                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) at = k; }
+                int[] ms = tapChoices(ctl.tapMs); int atIdx = 0; String[] names = new String[ms.length];
+                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) atIdx = k; }
+                final int at = atIdx;
                 dev.peanuts.ui.PUi.Setting speed = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap speed", v ->
                         new dev.peanuts.ui.Sheet(ctx).setTitle("Tap speed").setSingleChoiceItems(names, at, (d, k) -> {
                             d.dismiss(); int mv = ms[k]; ctl.tapMs = mv; editControl(id, x -> x.tapMs = mv);
