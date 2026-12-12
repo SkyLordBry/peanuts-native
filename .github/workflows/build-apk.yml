@@ -1,0 +1,38 @@
+# Build a debug APK and upload it as a workflow artifact (manual trigger).
+# Note: installing over an existing app requires the same applicationId and signing key.
+name: build-apk
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-java@dcd49d784914af150a3b1702da0972d3f345a767 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@c1d16cc1d4694473d0369a1943e927c502fb5c8f # v6.1.0
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+      - name: Build debug APK
+        working-directory: android/app
+        run: ./gradlew :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: peanuts-native-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
