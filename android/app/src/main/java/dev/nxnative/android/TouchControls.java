@@ -815,6 +815,92 @@ final class TouchControls extends View {
                 .setNegativeButton("Close", null).show();
     }
 
+    /** In-game quick setting: pick a button, then change its tap to hold / hold + tap combo (kept at once, this game's layout when in a game). */
+    private void tapHoldDialog(Context ctx) {
+        if (!(ctx instanceof Activity) || prof == null) return;
+        final List<ControlsDoc.Control> buttons = new ArrayList<>();
+        for (ControlsDoc.Control c : list) if (ControlsDoc.BUTTON.equals(c.kind)) buttons.add(c);
+        if (buttons.isEmpty()) return;
+        String[] names = new String[buttons.size()];
+        for (int i = 0; i < buttons.size(); i++) {
+            ControlsDoc.Control c = buttons.get(i);
+            String s = name(c);
+            if (c.hold) s += " · hold";
+            if (c.holdsAndTaps()) s += " · combo " + ControlsDoc.pressName(c.combo) + " / " + ControlsDoc.tapName(c.tapMs);
+            names[i] = s;
+        }
+        new dev.peanuts.ui.Sheet(ctx).setTitle("Button tap / combo")
+                .setItems(names, (d, w) -> { d.dismiss(); tapHoldDialog(ctx, buttons.get(w).id); })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void tapHoldDialog(Context ctx, String id) {
+        ControlsDoc.Control cur = null;
+        for (ControlsDoc.Control c : list) if (c.id.equals(id)) { cur = c; break; }
+        if (cur == null) return;
+        final ControlsDoc.Control ctl = cur.copy();
+        dev.peanuts.ui.Sheet.Body box = new dev.peanuts.ui.Sheet.Body(ctx);
+        final android.app.AlertDialog[] dialog = new android.app.AlertDialog[1];
+        dev.peanuts.ui.Sheet sheet = new dev.peanuts.ui.Sheet(ctx).setTitle(name(ctl)).setView(box).setNegativeButton("Done", null);
+
+        dev.peanuts.ui.PUi.Setting hold = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap to hold", null);
+        hold.toggle(ctx, ctl.hold, (b, on) -> { ctl.hold = on; editControl(id, x -> x.hold = on); });
+        box.row(hold.view);
+        box.note("A tap presses it and keeps it pressed until the next tap. A small diamond shows it.");
+
+        List<String> pr = ctl.presses == null ? List.of() : ctl.presses;
+        if (pr.size() > 1) {
+            boolean combo = ctl.holdsAndTaps();
+            dev.peanuts.ui.PUi.Setting mode = new dev.peanuts.ui.PUi.Setting(ctx, "", "Mode", v ->
+                    new dev.peanuts.ui.Sheet(ctx).setTitle("Mode")
+                            .setSingleChoiceItems(new String[] {"All at once", "Hold + tap"}, combo ? 1 : 0, (d, k) -> {
+                                d.dismiss();
+                                String held = k == 0 ? null : ctl.combo != null && pr.contains(ctl.combo) ? ctl.combo : pr.get(0);
+                                ctl.combo = held;
+                                editControl(id, x -> x.combo = held);
+                                if (dialog[0] != null) dialog[0].dismiss();
+                                tapHoldDialog(ctx, id);
+                            })
+                            .setNegativeButton("Cancel", null).show());
+            mode.value(combo ? "Hold + tap" : "All at once").chevron(ctx);
+            box.row(mode.view);
+            if (combo) {
+                dev.peanuts.ui.PUi.Setting held = new dev.peanuts.ui.PUi.Setting(ctx, "", "Held button", v -> {
+                    String[] names = new String[pr.size()]; int at = 0;
+                    for (int k = 0; k < pr.size(); k++) { names[k] = ControlsDoc.pressName(pr.get(k)); if (pr.get(k).equals(ctl.combo)) at = k; }
+                    new dev.peanuts.ui.Sheet(ctx).setTitle("Held button").setSingleChoiceItems(names, at, (d, k) -> {
+                        d.dismiss(); String hv = pr.get(k); ctl.combo = hv; editControl(id, x -> x.combo = hv);
+                        if (dialog[0] != null) dialog[0].dismiss(); tapHoldDialog(ctx, id);
+                    }).setNegativeButton("Cancel", null).show();
+                });
+                held.value(ControlsDoc.pressName(ctl.combo)).chevron(ctx);
+                box.row(held.view);
+
+                int[] ms = tapChoices(ctl.tapMs); int at = 0; String[] names = new String[ms.length];
+                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) at = k; }
+                dev.peanuts.ui.PUi.Setting speed = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap speed", v ->
+                        new dev.peanuts.ui.Sheet(ctx).setTitle("Tap speed").setSingleChoiceItems(names, at, (d, k) -> {
+                            d.dismiss(); int mv = ms[k]; ctl.tapMs = mv; editControl(id, x -> x.tapMs = mv);
+                            if (dialog[0] != null) dialog[0].dismiss(); tapHoldDialog(ctx, id);
+                        }).setNegativeButton("Cancel", null).show());
+                speed.value(ControlsDoc.tapName(ctl.tapMs)).chevron(ctx);
+                box.row(speed.view);
+            }
+        }
+        dialog[0] = sheet.show();
+    }
+
+    /** Change one control in the current screen's saved layout and keep it (a game's own layout when in a game). */
+    private void editControl(String id, java.util.function.Consumer<ControlsDoc.Control> edit) {
+        int w = getWidth(), h = getHeight();
+        List<ControlsDoc.Control> cs = ControlsDoc.copy(list);
+        float[][] at = ControlsDoc.place(list, w, h, unitSize(), !placed);
+        for (int i = 0; i < cs.size(); i++) if (at[2][i] > 0) { cs.get(i).x = at[0][i] / w; cs.get(i).y = at[1][i] / h; }
+        for (ControlsDoc.Control c : cs) if (c.id.equals(id)) { edit.accept(c); break; }
+        if (gameKey != null) saveGame(cs); else saveScreen(cs);
+        relayout();
+    }
+
     /** The colours for every game: kept in the layout for all games (read again first, so its screens stay), drawn at once */
     void setLook(ControlsDoc.Look look) {
         ControlsDoc d = readDoc(GameLayouts.ALL);
@@ -1435,6 +1521,10 @@ final class TouchControls extends View {
         ed.setText("Edit layout");
         ed.setOnClickListener(v -> startEditLayout());
         box.addView(ed);
+        android.widget.Button th = new android.widget.Button(ctx);
+        th.setText("Button tap / combo");
+        th.setOnClickListener(v -> tapHoldDialog(ctx));
+        box.addView(th);
         box.addView(lb);
     }
 
