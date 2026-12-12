@@ -49,6 +49,12 @@ NXHOST_API void nxhost_touch_controls_state(uint64_t *pressed, int max, float st
 // The launcher's own layout (it draws the controls; the host still decides what each touch drives): n controls in the units above, at most NXT_MAX; n <= 0 or NULL brings
 // the default layout back. Touches held on the old layout are let go. Returns the number of controls now
 NXHOST_API int nxhost_touch_controls_set(const nxhost_touch_control *c, int n);
+// The same layout with each button's tap to hold (latch), hold + tap combo (hold) and tap speed (tap_ms), the rest of the struct as set; a host without it
+// takes the six floats of touchControlsSet instead (no latch or combo). Returns the number of controls now
+NXHOST_API int nxhost_touch_controls_set2(const nxhost_touch_control *c, int n);
+// The hold + tap clock (input_map.c nxin_touch_tick): now in ms (SystemClock.uptimeMillis) and how long until the next change, 0 when nothing taps.
+// The launcher calls it while a combo is held and passes its answer to postDelayed; it publishes the pad when the taps changed
+NXHOST_API int nxhost_touch_tick(uint64_t now_ms);
 
 // ---- Motion ----
 // The phone's gyro and accelerometer through ASensorManager, at 100 Hz, as player 1's six-axis sensor, and phone shakes as DM_BTN_SHAKE. Start in onResume, stop in onPause.

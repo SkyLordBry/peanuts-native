@@ -66,7 +66,9 @@ void nxin_stick_range(float x, float y, float deadzone, float anti_deadzone, flo
 // so circles stay round on any aspect ratio. Touches that land on a control drive it; every other touch inside the game's picture is a touchscreen finger
 enum { NXT_BUTTON = 0, NXT_STICK = 1, NXT_DPAD = 2 };
 #define NXT_MAX 24
-typedef struct { int kind; uint64_t buttons; int stick; float x, y, r; char label[8]; } nxhost_touch_control;   // stick: 0 left, 1 right (NXT_STICK only)
+// A button's tap to hold (a new touch flips it, the finger itself presses nothing) and its hold + tap combo (hold stays down while a finger holds it,
+// the other buttons tap every tap_ms; tap_ms 0: no combo). Appended after label, so a plain initializer keeps its meaning.
+typedef struct { int kind; uint64_t buttons; int stick; float x, y, r; char label[8]; int latch; uint64_t hold; int tap_ms; } nxhost_touch_control;   // stick: 0 left, 1 right (NXT_STICK only)
 // ctl: the control the touch landed on, or -1 for a touchscreen finger in slot (dm_touch id), -2 for a touch outside both. A finger that landed on a stick drives it for
 // its whole life; one that landed on a button or the D-pad presses what lies under it now (on: control bits, dir: its D-pad's directions) and slides from control to control.
 // size: the contact's diameter in units of the screen height (0: none reported)
@@ -78,9 +80,12 @@ typedef struct {
     float sw, sh;                   // screen size in pixels (aspect for hit tests; any unit)
     float gx, gy, gw, gh;           // the game's picture inside the screen, normalized
     nxin_pointer p[16]; int np;
-    uint64_t pressed[NXT_MAX];      // what each control holds now (buttons), for the launcher's drawing
+    uint64_t pressed[NXT_MAX];      // what each control holds now (buttons), tap to hold and hold + tap included, for the launcher's drawing
     float sx[2], sy[2];             // stick deflection, -1..1, y up
     int pair, diagonal, dpad_slide, method, contact;   // the feel, nxin_touch_tune
+    int latched[NXT_MAX];           // a tap-to-hold control's latch: a new touch flips it, the finger itself presses nothing
+    int tap_on[NXT_MAX];            // a hold + tap control's tapping buttons are down now
+    uint64_t tap_next[NXT_MAX];     // when they change next (ms on the caller's clock; 0: not tapping)
 } nxin_touch;
 void nxin_touch_init(nxin_touch *t);              // the default layout, enabled, 16:9 screen, picture full screen
 void nxin_touch_default_layout(nxin_touch *t);
@@ -90,6 +95,9 @@ int nxin_touch_set_layout(nxin_touch *t, const nxhost_touch_control *c, int n, i
 // One pointer event: action is MotionEvent's (masked), id its pointer id, x / y normalized screen coordinates. Returns bit 1 when the pad state changed, bit 2 when the touchscreen did
 int nxin_touch_event(nxin_touch *t, int action, int id, float x, float y);
 int nxin_touch_event2(nxin_touch *t, int action, int id, float x, float y, float size);   // with the contact's size (nxin_pointer)
+// The hold + tap clock: now in milliseconds on any steady clock (Android's SystemClock.uptimeMillis). Starts the taps of every control a finger holds and
+// flips them when due; returns how many ms until the next change (0: nothing taps now), *changed gets 1 when the pad state changed
+int nxin_touch_tick(nxin_touch *t, uint64_t now_ms, int *changed);
 // How the buttons and the D-pad feel (clamped; nxin_touch_init sets the defaults in brackets):
 // - the ring between two such buttons (out to 1.5 radii, a lone button reaches 1) is theirs whatever the pair %; pair only decides when both press
 // - pair (0-100 %, 50): a point between two buttons that can be pressed together (A / B / X / Y, side-by-side D-pad directions) presses both. Measured as the angle between them, as on a diamond of four: at 50 % the middle third of the way presses

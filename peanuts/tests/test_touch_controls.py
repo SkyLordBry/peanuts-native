@@ -145,6 +145,29 @@ class Wiring(unittest.TestCase):
         self.assertIn('editor.setPresses(s, got);', t)
         self.assertIn('if (editor.add(got, 0.5f, 0.5f) < 0)', t)
 
+    def test_tap_to_hold_and_hold_plus_tap_in_the_editor(self):
+        t = VIEW.read_text(encoding='utf-8')
+        # a button's bar: what it presses, tap to hold, and (several buttons) its combo mode, held button and tap speed
+        self.assertIn('"Tap to hold"', t)
+        self.assertIn('new String[] {"All at once", "Hold + tap"}', t)
+        self.assertIn('"Held button"', t)
+        self.assertIn('"Tap speed"', t)
+        self.assertIn('editor.setHold(s, on); relayout(); saveEdits();', t)
+        self.assertIn('editor.setHeld(s, pr.get(k)); relayout(); saveEdits();', t)
+        self.assertIn('editor.setTapMs(s, ms[k]); relayout(); saveEdits();', t)
+        # the diamond of a tap-to-hold button, never on a hold + tap combo (its held button says it)
+        self.assertIn('boolean mark = dc.hold && dc.heldButton() == null;', t)
+        self.assertIn('painter.button(c, cx[i], cy[i], r[i], label[i], shape[i] == SHAPE_SHOULDER, pressed[i] != 0, mark, rgb);', t)
+        painter = (VIEW.parent / 'ControlsPainter.java').read_text(encoding='utf-8')
+        self.assertIn('private void mark(Canvas c, float x, float y, float r, int col)', painter)
+        # the model keeps them with the rest of a control, in the file only when they mean something
+        doc = (TOUCH / 'ControlsDoc.java').read_text(encoding='utf-8')
+        self.assertIn('public boolean hold;', doc)
+        self.assertIn('public String combo;', doc)
+        self.assertIn('public int tapMs = TAP_DEFAULT;', doc)
+        self.assertIn('if (BUTTON.equals(c.kind) && c.hold) o.put("hold", true);', doc)
+        self.assertIn('if (BUTTON.equals(c.kind) && c.combo != null) { o.put("combo", c.combo); o.put("tap_ms", c.tapMs); }', doc)
+
     def test_snapshots_from_the_code_before(self):
         head = SNAPSHOTS.read_text(encoding='utf-8').splitlines()[0]
         self.assertIn('8f11b3190', head)

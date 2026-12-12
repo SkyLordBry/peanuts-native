@@ -148,6 +148,9 @@ final class TouchControls extends View {
     private int toggleId = -1;
     private boolean toggleLong;
     private final Runnable longPress = () -> { toggleLong = true; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); settings(); };
+    private final Runnable tapTick = this::pollTick;   // a hold + tap combo's next change, at the host's own clock
+
+    private void pollTick() { if (host) poll(null); }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
@@ -450,13 +453,24 @@ final class TouchControls extends View {
         }
         Arrays.fill(held, false); ownPtr.clear();
         tr = 10 * u; tx = w / 2f; ty = m + tr;   // small and faint (onDraw); its touch area is larger (onToggle)
-        // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c)
+        // The host's units: centres normalized to the view, radii in units of its height; a stick's grab ring is its own (input_map.c). Six floats are what an
+        // older host takes; nine add a button's tap to hold, its hold + tap combo's held buttons and the combo's cycle
         float[] f = new float[nHost * 6];
         for (int i = 0; i < nHost; i++) {
             f[6 * i] = kind[i]; f[6 * i + 1] = buttons[i]; f[6 * i + 2] = stick[i];
             f[6 * i + 3] = cx[i] / w - (kind[i] == STICK && smode[stick[i]] != StickFloat.FIXED ? PARK : 0); f[6 * i + 4] = cy[i] / h; f[6 * i + 5] = r[i] / h;
         }
-        int kept = input ? Native.touchControlsSet(f) : host ? -1 : nHost;   // without a host nothing is handed over, and everything is drawn
+        float[] f9 = new float[nHost * 9];
+        for (int i = 0; i < nHost; i++) {
+            System.arraycopy(f, 6 * i, f9, 9 * i, 6);
+            ControlsDoc.Control c = list.get(src[i]);
+            String held = c.heldButton();
+            f9[9 * i + 6] = c.hold ? 1 : 0;
+            f9[9 * i + 7] = held == null ? 0 : ControlsDoc.bit(held);
+            f9[9 * i + 8] = held == null ? 0 : c.tapMs;
+        }
+        int kept = input ? Native.touchControlsSet2(f9) : host ? -1 : nHost;
+        if (input && kept < 0) kept = Native.touchControlsSet(f);   // an older host: its six floats, without the latch and the combo
         Arrays.fill(floatId, -1);   // a new layout: the host let go of every pointer
         boolean was = available;
         available = kept == nHost;
@@ -508,6 +522,87 @@ final class TouchControls extends View {
                     if (!got.isEmpty()) done.accept(got);
                 })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    /** The tap speeds a combo may take, the file's choices and the one it has now */
+    private static int[] tapChoices(int now) {
+        java.util.TreeSet<Integer> ms = new java.util.TreeSet<>();
+        for (int v : ControlsDoc.TAP_CHOICES) ms.add(v);
+        ms.add(Math.max(ControlsDoc.TAP_MIN, Math.min(ControlsDoc.TAP_MAX, now)));
+        int[] out = new int[ms.size()];
+        int k = 0;
+        for (int v : ms) out[k++] = v;
+        return out;
+    }
+
+    /**
+     * A button's settings, from the editor's bar: what it presses, Tap to hold, and (pressing several buttons) its combo mode, Held button and Tap speed
+     * (ControlsDoc: hold, combo, tap_ms). Each change is kept at once, in the bar's Undo step; the rows that need the mode are there only with Hold + tap.
+     */
+    private void buttonDialog(int s) {
+        if (!(getContext() instanceof Activity) || !editor.barOpen()) return;
+        Context ctx = getContext();
+        ControlsDoc.Control ctl = editor.get(s);
+        dev.peanuts.ui.Sheet.Body box = new dev.peanuts.ui.Sheet.Body(ctx);
+        final android.app.AlertDialog[] dialog = new android.app.AlertDialog[1];
+        dev.peanuts.ui.Sheet sheet = new dev.peanuts.ui.Sheet(ctx).setTitle(name(ctl)).setView(box).setNegativeButton("Done", null);
+
+        dev.peanuts.ui.PUi.Setting presses = new dev.peanuts.ui.PUi.Setting(ctx, "", "Presses", v -> {
+            if (dialog[0] != null) dialog[0].dismiss();
+            pressesDialog(name(editor.get(s)), editor.get(s).presses, got -> {
+                editor.setPresses(s, got); relayout(); saveEdits(); buttonDialog(s);
+            });
+        });
+        presses.value(ControlsDoc.label(ctl)).chevron(ctx);
+        box.row(presses.view);
+
+        dev.peanuts.ui.PUi.Setting hold = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap to hold", null);
+        hold.toggle(ctx, ctl.hold, (b, on) -> { editor.setHold(s, on); relayout(); saveEdits(); });
+        box.row(hold.view);
+        box.note("A tap presses it and keeps it pressed until the next tap. A small diamond shows it.");
+
+        List<String> pr = ctl.presses == null ? List.of() : ctl.presses;
+        if (pr.size() > 1) {   // a combo of several buttons can keep one down and tap the others
+            boolean combo = ctl.holdsAndTaps();
+            dev.peanuts.ui.PUi.Setting mode = new dev.peanuts.ui.PUi.Setting(ctx, "", "Mode", v ->
+                    new dev.peanuts.ui.Sheet(ctx).setTitle("Mode")
+                            .setSingleChoiceItems(new String[] {"All at once", "Hold + tap"}, combo ? 1 : 0, (d, k) -> {
+                                d.dismiss();
+                                editor.setHeld(s, k == 0 ? null : ctl.combo != null && pr.contains(ctl.combo) ? ctl.combo : pr.get(0));
+                                relayout(); saveEdits(); if (dialog[0] != null) dialog[0].dismiss(); buttonDialog(s);
+                            })
+                            .setNegativeButton("Cancel", null).show());
+            mode.value(combo ? "Hold + tap" : "All at once").chevron(ctx);
+            box.row(mode.view);
+            box.note("All at once presses every button together. Hold + tap keeps one down and keeps tapping the others.");
+            if (combo) {
+                dev.peanuts.ui.PUi.Setting held = new dev.peanuts.ui.PUi.Setting(ctx, "", "Held button", v -> {
+                    String[] names = new String[pr.size()];
+                    int at = 0;
+                    for (int k = 0; k < pr.size(); k++) { names[k] = ControlsDoc.pressName(pr.get(k)); if (pr.get(k).equals(ctl.combo)) at = k; }
+                    new dev.peanuts.ui.Sheet(ctx).setTitle("Held button").setSingleChoiceItems(names, at, (d, k) -> {
+                        d.dismiss(); editor.setHeld(s, pr.get(k)); relayout(); saveEdits(); if (dialog[0] != null) dialog[0].dismiss(); buttonDialog(s);
+                    }).setNegativeButton("Cancel", null).show();
+                });
+                held.value(ControlsDoc.pressName(ctl.combo)).chevron(ctx);
+                box.row(held.view);
+                box.note("While the combo is held, this button stays down; the others keep tapping.");
+
+                int[] ms = tapChoices(ctl.tapMs);
+                int atIdx = 0;
+                String[] names = new String[ms.length];
+                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) atIdx = k; }
+                final int at = atIdx;
+                dev.peanuts.ui.PUi.Setting speed = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap speed", v ->
+                        new dev.peanuts.ui.Sheet(ctx).setTitle("Tap speed").setSingleChoiceItems(names, at, (d, k) -> {
+                            d.dismiss(); editor.setTapMs(s, ms[k]); relayout(); saveEdits(); if (dialog[0] != null) dialog[0].dismiss(); buttonDialog(s);
+                        }).setNegativeButton("Cancel", null).show());
+                speed.value(ControlsDoc.tapName(ctl.tapMs)).chevron(ctx);
+                box.row(speed.view);
+                box.note("How often the other buttons tap while the combo is held. A slower speed is easier to see.");
+            }
+        }
+        dialog[0] = sheet.show();
     }
 
     // ---- The player's layout, kept per screen shape ----
@@ -723,6 +818,93 @@ final class TouchControls extends View {
                 .setNegativeButton("Close", null).show();
     }
 
+    /** In-game quick setting: pick a button, then change its tap to hold / hold + tap combo (kept at once, this game's layout when in a game). */
+    private void tapHoldDialog(Context ctx) {
+        if (!(ctx instanceof Activity) || prof == null) return;
+        final List<ControlsDoc.Control> buttons = new ArrayList<>();
+        for (ControlsDoc.Control c : list) if (ControlsDoc.BUTTON.equals(c.kind)) buttons.add(c);
+        if (buttons.isEmpty()) return;
+        String[] names = new String[buttons.size()];
+        for (int i = 0; i < buttons.size(); i++) {
+            ControlsDoc.Control c = buttons.get(i);
+            String s = name(c);
+            if (c.hold) s += " · hold";
+            if (c.holdsAndTaps()) s += " · combo " + ControlsDoc.pressName(c.combo) + " / " + ControlsDoc.tapName(c.tapMs);
+            names[i] = s;
+        }
+        new dev.peanuts.ui.Sheet(ctx).setTitle("Button tap / combo")
+                .setItems(names, (d, w) -> { d.dismiss(); tapHoldDialog(ctx, buttons.get(w).id); })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void tapHoldDialog(Context ctx, String id) {
+        ControlsDoc.Control cur = null;
+        for (ControlsDoc.Control c : list) if (c.id.equals(id)) { cur = c; break; }
+        if (cur == null) return;
+        final ControlsDoc.Control ctl = cur.copy();
+        dev.peanuts.ui.Sheet.Body box = new dev.peanuts.ui.Sheet.Body(ctx);
+        final android.app.AlertDialog[] dialog = new android.app.AlertDialog[1];
+        dev.peanuts.ui.Sheet sheet = new dev.peanuts.ui.Sheet(ctx).setTitle(name(ctl)).setView(box).setNegativeButton("Done", null);
+
+        dev.peanuts.ui.PUi.Setting hold = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap to hold", null);
+        hold.toggle(ctx, ctl.hold, (b, on) -> { ctl.hold = on; editControl(id, x -> x.hold = on); });
+        box.row(hold.view);
+        box.note("A tap presses it and keeps it pressed until the next tap. A small diamond shows it.");
+
+        List<String> pr = ctl.presses == null ? List.of() : ctl.presses;
+        if (pr.size() > 1) {
+            boolean combo = ctl.holdsAndTaps();
+            dev.peanuts.ui.PUi.Setting mode = new dev.peanuts.ui.PUi.Setting(ctx, "", "Mode", v ->
+                    new dev.peanuts.ui.Sheet(ctx).setTitle("Mode")
+                            .setSingleChoiceItems(new String[] {"All at once", "Hold + tap"}, combo ? 1 : 0, (d, k) -> {
+                                d.dismiss();
+                                String held = k == 0 ? null : ctl.combo != null && pr.contains(ctl.combo) ? ctl.combo : pr.get(0);
+                                ctl.combo = held;
+                                editControl(id, x -> x.combo = held);
+                                if (dialog[0] != null) dialog[0].dismiss();
+                                tapHoldDialog(ctx, id);
+                            })
+                            .setNegativeButton("Cancel", null).show());
+            mode.value(combo ? "Hold + tap" : "All at once").chevron(ctx);
+            box.row(mode.view);
+            if (combo) {
+                dev.peanuts.ui.PUi.Setting held = new dev.peanuts.ui.PUi.Setting(ctx, "", "Held button", v -> {
+                    String[] names = new String[pr.size()]; int at = 0;
+                    for (int k = 0; k < pr.size(); k++) { names[k] = ControlsDoc.pressName(pr.get(k)); if (pr.get(k).equals(ctl.combo)) at = k; }
+                    new dev.peanuts.ui.Sheet(ctx).setTitle("Held button").setSingleChoiceItems(names, at, (d, k) -> {
+                        d.dismiss(); String hv = pr.get(k); ctl.combo = hv; editControl(id, x -> x.combo = hv);
+                        if (dialog[0] != null) dialog[0].dismiss(); tapHoldDialog(ctx, id);
+                    }).setNegativeButton("Cancel", null).show();
+                });
+                held.value(ControlsDoc.pressName(ctl.combo)).chevron(ctx);
+                box.row(held.view);
+
+                int[] ms = tapChoices(ctl.tapMs); int atIdx = 0; String[] names = new String[ms.length];
+                for (int k = 0; k < ms.length; k++) { names[k] = ControlsDoc.tapName(ms[k]); if (ms[k] == ctl.tapMs) atIdx = k; }
+                final int at = atIdx;
+                dev.peanuts.ui.PUi.Setting speed = new dev.peanuts.ui.PUi.Setting(ctx, "", "Tap speed", v ->
+                        new dev.peanuts.ui.Sheet(ctx).setTitle("Tap speed").setSingleChoiceItems(names, at, (d, k) -> {
+                            d.dismiss(); int mv = ms[k]; ctl.tapMs = mv; editControl(id, x -> x.tapMs = mv);
+                            if (dialog[0] != null) dialog[0].dismiss(); tapHoldDialog(ctx, id);
+                        }).setNegativeButton("Cancel", null).show());
+                speed.value(ControlsDoc.tapName(ctl.tapMs)).chevron(ctx);
+                box.row(speed.view);
+            }
+        }
+        dialog[0] = sheet.show();
+    }
+
+    /** Change one control in the current screen's saved layout and keep it (a game's own layout when in a game). */
+    private void editControl(String id, java.util.function.Consumer<ControlsDoc.Control> edit) {
+        int w = getWidth(), h = getHeight();
+        List<ControlsDoc.Control> cs = ControlsDoc.copy(list);
+        float[][] at = ControlsDoc.place(list, w, h, unitSize(), !placed);
+        for (int i = 0; i < cs.size(); i++) if (at[2][i] > 0) { cs.get(i).x = at[0][i] / w; cs.get(i).y = at[1][i] / h; }
+        for (ControlsDoc.Control c : cs) if (c.id.equals(id)) { edit.accept(c); break; }
+        if (gameKey != null) saveGame(cs); else saveScreen(cs);
+        relayout();
+    }
+
     /** The colours for every game: kept in the layout for all games (read again first, so its screens stay), drawn at once */
     void setLook(ControlsDoc.Look look) {
         ControlsDoc d = readDoc(GameLayouts.ALL);
@@ -853,7 +1035,7 @@ final class TouchControls extends View {
             case 4: editor.cancelBar(); break;
             case 6:
                 if (ControlsDoc.STICK.equals(editor.get(s).kind)) editor.nextMode(s);
-                else pressesDialog(name(editor.get(s)), editor.get(s).presses, got -> { if (editor.barOpen()) { editor.setPresses(s, got); relayout(); saveEdits(); } });
+                else buttonDialog(s);
                 break;
             default: editor.okBar();
         }
@@ -1081,10 +1263,14 @@ final class TouchControls extends View {
 
     /** What the controls hold after a touch: a tick for each new press, a redraw when anything changed */
     private void poll(MotionEvent e) {
-        if (!active()) return;
+        if (!active()) { removeCallbacks(tapTick); return; }
         float s0 = sticks[0], s1 = sticks[1], s2 = sticks[2], s3 = sticks[3];
-        if (host) Native.touchControlsState(pressed, sticks);
-        else light(e);
+        if (host) {
+            int delay = Native.touchTick(android.os.SystemClock.uptimeMillis());   // a hold + tap combo: start it, and when it changes next
+            Native.touchControlsState(pressed, sticks);
+            removeCallbacks(tapTick);
+            if (delay > 0) postDelayed(tapTick, delay);
+        } else light(e);
         boolean changed = s0 != sticks[0] || s1 != sticks[1] || s2 != sticks[2] || s3 != sticks[3], tick = false;
         for (int s = 0; s < 2; s++) {   // a floated stick's first tilt past 0.3, as the host has it: the log says each mode works
             if (floatId[s] < 0) { tiltSaid[s] = false; continue; }
@@ -1097,8 +1283,13 @@ final class TouchControls extends View {
             if ((pressed[i] & ~prev[i]) != 0) tick = true;
             prev[i] = pressed[i];
         }
-        if (tick && haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        if (tick && haptics && e != null) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);   // a combo's own taps stay quiet
         if (changed) invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(tapTick);
+        super.onDetachedFromWindow();
     }
 
     /**
@@ -1170,7 +1361,11 @@ final class TouchControls extends View {
                 for (int k = 0; k < 4; k++) dir[k] = (pressed[i] & dirs[k]) != 0;
                 painter.dpad(c, cx[i], cy[i], r[i], dir, rgb);
             } else if (kind[i] == HOME || kind[i] == CAPTURE) painter.icon(c, cx[i], cy[i], r[i], kind[i] == HOME, held[i], rgb);
-            else painter.button(c, cx[i], cy[i], r[i], label[i], shape[i] == SHAPE_SHOULDER, pressed[i] != 0, rgb);
+            else {
+                ControlsDoc.Control dc = list.get(src[i]);
+                boolean mark = dc.hold && dc.heldButton() == null;   // tap to hold: a diamond, never on a hold + tap combo
+                painter.button(c, cx[i], cy[i], r[i], label[i], shape[i] == SHAPE_SHOULDER, pressed[i] != 0, mark, rgb);
+            }
         }
     }
 
@@ -1273,7 +1468,7 @@ final class TouchControls extends View {
             int b = row[k];
             float x = left + pad + k * (bwn + gap);
             barBtn[b].set(x, y2, x + bwn, y2 + rowH);
-            String lb = b == 6 ? (st ? STICK_NAMES[StickFloat.mode(ctl.mode)] : "Presses") : b == 2 && ctl.id.startsWith("extra") ? "Remove" : BAR[b];   // a button of your own goes
+            String lb = b == 6 ? (st ? STICK_NAMES[StickFloat.mode(ctl.mode)] : "Button") : b == 2 && ctl.id.startsWith("extra") ? "Remove" : BAR[b];   // a button of your own goes
             drawButton(c, barBtn[b], lb, b == 5 ? 2 : 0, u);
         }
         return top > m ? m + 22 * u : bar.bottom + 22 * u;
@@ -1330,6 +1525,10 @@ final class TouchControls extends View {
         ed.setText("Edit layout");
         ed.setOnClickListener(v -> startEditLayout());
         box.addView(ed);
+        android.widget.Button th = new android.widget.Button(ctx);
+        th.setText("Button tap / combo");
+        th.setOnClickListener(v -> tapHoldDialog(ctx));
+        box.addView(th);
         box.addView(lb);
     }
 

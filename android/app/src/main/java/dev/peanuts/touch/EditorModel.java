@@ -87,6 +87,26 @@ public final class EditorModel {
 
     public void setShown(int i, boolean on) { controls.get(i).shown = on; }
 
+    /** Tap to hold: on latches a tap until the next one; a stick and the D-pad keep their own behaviour */
+    public void setHold(int i, boolean on) {
+        ControlsDoc.Control c = controls.get(i);
+        if (ControlsDoc.BUTTON.equals(c.kind)) c.hold = on;
+    }
+
+    /** A hold + tap combo's held button; null (or a button it does not press) makes it press all at once */
+    public void setHeld(int i, String held) {
+        ControlsDoc.Control c = controls.get(i);
+        if (!ControlsDoc.BUTTON.equals(c.kind)) return;
+        c.combo = held != null && c.presses != null && c.presses.size() > 1 && c.presses.contains(held) ? held : null;
+    }
+
+    /** A hold + tap combo's cycle in ms, kept between the file's limits (the screen's step choices are TouchControls') */
+    public void setTapMs(int i, int ms) {
+        ControlsDoc.Control c = controls.get(i);
+        if (!ControlsDoc.BUTTON.equals(c.kind)) return;
+        c.tapMs = Math.max(ControlsDoc.TAP_MIN, Math.min(ControlsDoc.TAP_MAX, ms));
+    }
+
     /** A stick's next mode in the format's order (fixed, floating, hidden, swipe; swipe for the right stick only); nothing for another control */
     public void nextMode(int i) {
         ControlsDoc.Control c = controls.get(i);
@@ -130,6 +150,7 @@ public final class EditorModel {
         ControlsDoc.Control c = controls.get(i);
         if (!ControlsDoc.BUTTON.equals(c.kind) || presses == null || presses.isEmpty()) return;
         c.presses = new java.util.ArrayList<>(presses);
+        if (c.combo != null && (c.presses.size() < 2 || !c.presses.contains(c.combo))) c.combo = null;   // no combo left without its held button
     }
 
     /** Control i as the default has it (its place, size, presses and mode, shown); an added button keeps its place at size 1 */

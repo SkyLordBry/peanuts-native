@@ -60,6 +60,20 @@ static jint j_touch_set(JNIEnv *env, jclass c, jfloatArray a) {
     for (int i = 0; i < n; i++) { const jfloat *o = f + 6 * i; t[i].kind = (int)o[0]; t[i].buttons = (uint64_t)o[1]; t[i].stick = (int)o[2]; t[i].x = o[3]; t[i].y = o[4]; t[i].r = o[5]; }
     return nxhost_touch_controls_set(n > 0 ? t : NULL, n);
 }
+// Nine floats per control: touchControlsSet's six, then tap to hold (0/1), the held buttons of a hold + tap combo, and its tap speed in ms
+static jint j_touch_set2(JNIEnv *env, jclass c, jfloatArray a) {
+    (void)c; int n = a ? (*env)->GetArrayLength(env, a) / 9 : 0; if (n > NXT_MAX) n = NXT_MAX;
+    jfloat f[NXT_MAX * 9]; nxhost_touch_control t[NXT_MAX]; memset(t, 0, sizeof t);
+    if (n > 0) (*env)->GetFloatArrayRegion(env, a, 0, n * 9, f);
+    for (int i = 0; i < n; i++) {
+        const jfloat *o = f + 9 * i;
+        t[i].kind = (int)o[0]; t[i].buttons = (uint64_t)o[1]; t[i].stick = (int)o[2]; t[i].x = o[3]; t[i].y = o[4]; t[i].r = o[5];
+        t[i].latch = o[6] != 0; t[i].hold = (uint64_t)o[7]; t[i].tap_ms = (int)o[8];
+    }
+    return nxhost_touch_controls_set2(n > 0 ? t : NULL, n);
+}
+// How long until the hold + tap changes again (0: nothing taps), now in ms
+static jint j_touch_tick(JNIEnv *env, jclass c, jlong now) { (void)env; (void)c; return nxhost_touch_tick((uint64_t)now); }
 static jobjectArray j_touch_labels(JNIEnv *env, jclass c) {
     (void)c; nxhost_touch_control t[NXT_MAX]; int n = nxhost_touch_controls(t, NXT_MAX); if (n > NXT_MAX) n = NXT_MAX;
     jobjectArray a = (*env)->NewObjectArray(env, n, (*env)->FindClass(env, "java/lang/String"), NULL);
@@ -118,6 +132,8 @@ static const JNINativeMethod k_methods[] = {
     {"touchControls", "()[F", (void *)j_touch_controls},
     {"touchControlLabels", "()[Ljava/lang/String;", (void *)j_touch_labels},
     {"touchControlsSet", "([F)I", (void *)j_touch_set},
+    {"touchControlsSet2", "([F)I", (void *)j_touch_set2},
+    {"touchTick", "(J)I", (void *)j_touch_tick},
     {"touchControlsState", "([J[F)V", (void *)j_touch_state},
     {"motionStart", "()Z", (void *)j_motion_start},
     {"motionStop", "()V", (void *)j_motion_stop},

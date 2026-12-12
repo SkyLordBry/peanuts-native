@@ -166,9 +166,16 @@ int nxin_touch_set_layout(nxin_touch *t, const nxhost_touch_control *c, int n, i
     if (!c || n <= 0) nxin_touch_default_layout(t);
     else {
         t->n = n < NXT_MAX ? n : NXT_MAX;
-        for (int i = 0; i < t->n; i++) { t->c[i] = c[i]; t->c[i].label[sizeof t->c[i].label - 1] = 0; if (t->c[i].stick != 1) t->c[i].stick = 0; }
+        for (int i = 0; i < t->n; i++) {
+            t->c[i] = c[i]; t->c[i].label[sizeof t->c[i].label - 1] = 0; if (t->c[i].stick != 1) t->c[i].stick = 0;
+            t->c[i].latch = t->c[i].latch != 0;
+            if (t->c[i].tap_ms < 0) t->c[i].tap_ms = 0;
+            if (t->c[i].tap_ms > 3000) t->c[i].tap_ms = 3000;
+            if (!(t->c[i].hold & t->c[i].buttons)) t->c[i].hold = 0;   // a held button it does not press holds nothing
+        }
     }
     memset(t->pressed, 0, sizeof t->pressed); t->sx[0] = t->sy[0] = t->sx[1] = t->sy[1] = 0;
+    memset(t->latched, 0, sizeof t->latched); memset(t->tap_on, 0, sizeof t->tap_on); memset(t->tap_next, 0, sizeof t->tap_next);
     if (kept) *kept = t->n;
     return r;
 }
@@ -266,22 +273,87 @@ static void tilt(nxin_touch *t, const nxin_pointer *p) {   // how far a finger t
     if (m < STICK_DEAD) sx = sy = 0;
     t->sx[c->stick] = sx; t->sy[c->stick] = sy;
 }
-static void update(nxin_touch *t) {   // every control's state from the fingers on the controls
+// A button's tap to hold: a new touch flips its latch and the finger itself presses nothing. A hold + tap combo's latch is left out (its held button
+// is down only while a finger holds it).
+static int latched(const nxhost_touch_control *c) {
+    return c->kind == NXT_BUTTON && c->latch && !(c->hold && c->tap_ms > 0);
+}
+// A hold + tap combo has buttons of its own to tap while a finger holds it
+static int taps(const nxhost_touch_control *c) {
+    return c->kind == NXT_BUTTON && c->hold && c->tap_ms > 0 && (c->buttons & ~c->hold) != 0;
+}
+static int held_on(const nxin_touch *t, int i) {   // a finger on the control now
+    for (int k = 0; k < t->np; k++) if (t->p[k].ctl >= 0 && (t->p[k].on >> i & 1)) return 1;
+    return 0;
+}
+static void update(nxin_touch *t) {   // every control's state from the fingers on the controls, and from its latch or hold + tap
     memset(t->pressed, 0, sizeof t->pressed); t->sx[0] = t->sy[0] = t->sx[1] = t->sy[1] = 0;
+    if (!t->enabled) return;
+    int on[NXT_MAX] = {0};
     for (int k = 0; k < t->np; k++) {
         const nxin_pointer *p = &t->p[k]; if (p->ctl < 0) continue;
         if (t->c[p->ctl].kind == NXT_STICK) { tilt(t, p); continue; }
-        for (int i = 0; i < t->n; i++) if (p->on >> i & 1) t->pressed[i] |= t->c[i].kind == NXT_DPAD ? p->dir : t->c[i].buttons;
+        for (int i = 0; i < t->n; i++) if (p->on >> i & 1) {
+            const nxhost_touch_control *c = &t->c[i];
+            on[i] = 1;
+            if (c->kind == NXT_DPAD) t->pressed[i] |= p->dir;
+            else if (latched(c)) { }   // the finger itself presses nothing: the tap flipped the latch instead
+            else if (c->kind == NXT_BUTTON && c->hold && c->tap_ms > 0) t->pressed[i] |= c->hold;   // the one that stays down
+            else t->pressed[i] |= c->buttons;
+        }
     }
+    for (int i = 0; i < t->n; i++) {
+        const nxhost_touch_control *c = &t->c[i];
+        if (latched(c) && t->latched[i]) t->pressed[i] |= c->buttons;
+        if (taps(c) && on[i] && t->tap_on[i]) t->pressed[i] |= c->buttons & ~c->hold;
+    }
+}
+// A touch that came onto a tap-to-hold control (at its down, or sliding onto it) flips it, once for each such control
+static void latch_new(nxin_touch *t, const nxin_pointer *p, uint32_t was) {
+    for (int i = 0; i < t->n; i++)
+        if ((p->on & ~was) >> i & 1 && latched(&t->c[i])) t->latched[i] = !t->latched[i];
+}
+// A tap is down for about a third of its cycle, between 60 and 120 ms
+static uint64_t tap_down_ms(int period) {
+    int d = period / 3;
+    return (uint64_t)(d < 60 ? 60 : d > 120 ? 120 : d);
+}
+int nxin_touch_tick(nxin_touch *t, uint64_t now_ms, int *changed) {
+    int ch = 0;
+    if (changed) *changed = 0;
+    for (int i = 0; i < t->n; i++) {
+        const nxhost_touch_control *c = &t->c[i];
+        if (!taps(c) || !held_on(t, i)) {
+            if (t->tap_on[i] || t->tap_next[i]) { t->tap_on[i] = 0; t->tap_next[i] = 0; }   // the finger left (or it is no combo now): nothing left to publish
+            continue;
+        }
+        uint64_t period = (uint64_t)(c->tap_ms > 0 ? c->tap_ms : 1), down = tap_down_ms(c->tap_ms);
+        if (!t->tap_next[i]) {   // a finger just came onto it: the tapping buttons go down with it
+            t->tap_on[i] = 1; t->tap_next[i] = now_ms + down; ch = 1;
+        } else if (now_ms >= t->tap_next[i]) {
+            t->tap_on[i] = !t->tap_on[i];
+            t->tap_next[i] = now_ms + (t->tap_on[i] ? down : period > down ? period - down : 1);
+            ch = 1;
+        }
+    }
+    if (ch) update(t);
+    if (changed) *changed = ch;
+    uint64_t next = 0;
+    for (int i = 0; i < t->n; i++) if (t->tap_next[i] && (!next || t->tap_next[i] < next)) next = t->tap_next[i];
+    if (!next) return 0;
+    int64_t d = (int64_t)(next - now_ms);
+    return d < 1 ? 1 : d > 3000 ? 3000 : (int)d;
 }
 static int in_game(const nxin_touch *t, float x, float y) { return x >= t->gx && y >= t->gy && x < t->gx + t->gw && y < t->gy + t->gh; }
 int nxin_touch_event(nxin_touch *t, int action, int id, float x, float y) { return nxin_touch_event2(t, action, id, x, y, 0); }
 int nxin_touch_event2(nxin_touch *t, int action, int id, float x, float y, float size) {
     size = !(size > 0) ? 0 : size > 1 ? 1 : size;
     int k = -1; for (int i = 0; i < t->np; i++) if (t->p[i].id == id) k = i;
-    if (action == AM_CANCEL) {   // the whole gesture is gone
+    if (action == AM_CANCEL) {   // the whole gesture is gone (and with it the taps to hold and the hold + tap)
         int r = 0; for (int i = 0; i < t->np; i++) r |= t->p[i].ctl >= 0 ? 1 : t->p[i].ctl == -1 ? 2 : 0;
-        t->np = 0; update(t); return r;
+        t->np = 0;
+        memset(t->latched, 0, sizeof t->latched); memset(t->tap_on, 0, sizeof t->tap_on); memset(t->tap_next, 0, sizeof t->tap_next);
+        update(t); return r;
     }
     if (action == AM_DOWN || action == AM_POINTER_DOWN) {
         if (k >= 0 || t->np >= 16) return 0;
@@ -290,7 +362,7 @@ int nxin_touch_event2(nxin_touch *t, int action, int id, float x, float y, float
         if (p->ctl >= 0 && t->c[p->ctl].kind == NXT_STICK) {   // a stick has one finger
             for (int i = 0; i < t->np - 1; i++) if (t->p[i].ctl == p->ctl) { p->ctl = -2; return 0; }
         }
-        if (p->ctl >= 0) { if (t->c[p->ctl].kind != NXT_STICK) feel(t, p); update(t); return 1; }
+        if (p->ctl >= 0) { if (t->c[p->ctl].kind != NXT_STICK) { feel(t, p); latch_new(t, p, 0); } update(t); return 1; }
         if (!in_game(t, x, y)) { p->ctl = -2; return 0; }
         p->ctl = -1;
         uint32_t used = 0; for (int i = 0; i < t->np - 1; i++) if (t->p[i].ctl == -1) used |= 1u << t->p[i].slot;
@@ -300,7 +372,7 @@ int nxin_touch_event2(nxin_touch *t, int action, int id, float x, float y, float
     if (k < 0) return 0;
     nxin_pointer *p = &t->p[k]; p->x = x; p->y = y; p->size = size;
     int r = p->ctl >= 0 ? 1 : p->ctl == -1 ? 2 : 0;
-    if (action == AM_MOVE) { if (r & 1) { if (t->c[p->ctl].kind != NXT_STICK) feel(t, p); update(t); } return r; }
+    if (action == AM_MOVE) { if (r & 1) { if (t->c[p->ctl].kind != NXT_STICK) { uint32_t was = p->on; feel(t, p); latch_new(t, p, was); } update(t); } return r; }
     if (action == AM_UP || action == AM_POINTER_UP) { t->p[k] = t->p[--t->np]; if (r & 1) update(t); return r; }
     return 0;
 }
