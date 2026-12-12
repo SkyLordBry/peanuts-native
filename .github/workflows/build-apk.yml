@@ -21,17 +21,19 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: actions/setup-java@dcd49d784914af150a3b1702da0972d3f345a767 # v5.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@c1d16cc1d4694473d0369a1943e927c502fb5c8f # v6.1.0
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install NDK and CMake
+        run: sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
       - name: Build debug APK
         working-directory: android/app
         run: ./gradlew :app:assembleDebug
       - name: Upload APK
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: peanuts-native-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
